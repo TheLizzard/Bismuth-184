@@ -24,6 +24,7 @@ from settings.settings import curr as settings
 
 from bettertk.terminaltk.ipc import IPC, Event, SIGUSR1, close_all_ipcs
 from plugins import plugins
+import tk_thread_gc
 
 
 notebook.CONTROL_T:bool = True
@@ -66,6 +67,7 @@ class App:
         self.add_later:list[str] = []
         self.text_to_page:dict[tk.Text:notebook.NotebookPage] = {}
         self.root:BetterTk = BetterTk(className="Bismuth-184")
+        tk_thread_gc.enable(self.root)
         self.root.title("Bismuth-184")
         self.root.iconphoto(False, "sprites/Bismuth_184.ico")
         self.root.protocol("WM_DELETE_WINDOW", self.root_close)
@@ -426,6 +428,8 @@ if __name__ == "__main__":
             app.mainloop()
         except KeyboardInterrupt:
             return None
+        finally:
+            tk_thread_gc.disable()
 
     def force_singleton() -> IPC:
         # return None # For debugging
