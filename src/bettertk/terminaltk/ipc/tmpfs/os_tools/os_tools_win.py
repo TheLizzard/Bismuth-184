@@ -2,6 +2,7 @@
 # https://stackoverflow.com/a/70817890/11106801
 from __future__ import annotations
 from ctypes.wintypes import HANDLE, DWORD, LPVOID, BOOL
+from tempfile import gettempdir
 import ctypes
 import msvcrt
 import psutil
@@ -133,3 +134,9 @@ class NamedSemaphore:
 def pid_exists(pid:int) -> bool:
     pid:int = int(pid) # pid must be an int
     return psutil.pid_exists(pid)
+
+def private_folder(name:str) -> str:
+    # Windows already gives each user their own temp folder
+    folder:str = os.path.join(gettempdir(), name)
+    os.makedirs(folder, exist_ok=True)
+    return folder

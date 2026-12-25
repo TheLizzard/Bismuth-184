@@ -1,4 +1,5 @@
 from __future__ import annotations
+from contextlib import suppress
 from threading import Thread
 import signal as _signal
 import os
@@ -19,7 +20,7 @@ except ImportError:
 
 
 _signal_handlers:dict[int:Callable] = {}
-_events:list[NamedSemaphore] = []
+_events:dict[int:NamedSemaphore] = {}
 SELF_PID:int = os.getpid()
 _stop:bool = False
 
@@ -29,6 +30,13 @@ for i in range(1, MAX_SIGUSR_N+1):
 SIG_DFL = SIG_IGN = object()
 
 
+def _signal_name(pid:int, signal:int) -> str:
+    return f"_signal_{pid}_{signal}"
+
+def signal_remove(pid:int, signal:int) -> None:
+    with suppress(OSError): # It might have already been removed
+        NamedSemaphore(_signal_name(pid, signal)).unlink()
+
 def signal_register(signal:int, handler:Callable) -> None:
     if _stop: return None
     assert isinstance(signal, int), "TypeError"
@@ -36,21 +44,25 @@ def signal_register(signal:int, handler:Callable) -> None:
 
     # Loop to check if the signal has been activated
     def call_loop() -> None:
-        while event in _events:
+        while not _stop:
             event.wait_clear()
             if _stop: break
             handler:Callable = _signal_handlers[signal]
             if handler is not SIG_DFL:
                 handler(signal, None)
-        event.unlink()
 
     _is_new_signal:bool = (_signal_handlers.get(signal, None) is None)
     _signal_handlers[signal] = handler
     # Create event and start loop
     if _is_new_signal:
-        event:NamedSemaphore = NamedSemaphore(f"_signal_{SELF_PID}_{signal}",
-                                              create=True)
-        _events.append(event)
+        name:str = _signal_name(SELF_PID, signal)
+        try:
+            event:NamedSemaphore = NamedSemaphore(name, create=True)
+        except OSError:
+            # A dead process that had the same pid might have left one behind
+            signal_remove(SELF_PID, signal)
+            event:NamedSemaphore = NamedSemaphore(name, create=True)
+        _events[signal] = event
         Thread(target=call_loop, daemon=True).start()
 
 def signal_get(signal:int) -> Callable:
@@ -59,14 +71,17 @@ def signal_get(signal:int) -> Callable:
 
 def signal_send(pid:int, signal:int) -> None:
     assert signal != 0, "Use `pid_exists(pid:int) -> bool` instead"
-    NamedSemaphore(f"_signal_{pid}_{signal}", create=False).set().close()
+    NamedSemaphore(_signal_name(pid, signal), create=False).set().close()
 
 def signal_cleanup() -> None:
     global _stop
     if _stop: return None
     _stop = True
+    # The threads might still be using the semaphores so don't close them
     while _events:
-        _events.pop().set()
+        signal, event = _events.popitem()
+        signal_remove(SELF_PID, signal)
+        event.set()
 
 
 _namedlock_dict:dict = {"acquire":NamedSemaphore.wait_clear,

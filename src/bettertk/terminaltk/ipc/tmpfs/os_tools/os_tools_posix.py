@@ -1,8 +1,11 @@
 from __future__ import annotations
 from ctypes.util import find_library
+from contextlib import suppress
+from tempfile import gettempdir
 import signal as _signal
 import ctypes
 import fcntl
+import stat
 import os
 
 lock_file = lambda file: fcntl.flock(file, fcntl.LOCK_EX)
@@ -14,8 +17,8 @@ def pid_exists(pid:int) -> bool:
     try:
         os.kill(pid, 0)
         return True
-    except ProcessLookupError:
-        return False
+    except (ProcessLookupError, PermissionError):
+        return False # Other users' processes are never one of ours
 
 
 def _errcheck_not_zero(value, func, args):
@@ -117,3 +120,15 @@ class NamedSemaphore:
     @property
     def closed(self) -> bool:
         return self._closed
+
+
+def private_folder(name:str) -> str:
+    # /tmp is shared so each user needs their own folder
+    folder:str = os.path.join(gettempdir(), f"{name}-{os.getuid()}")
+    with suppress(FileExistsError): # Reuse the one from last time
+        os.mkdir(folder, 0o700)
+    info:os.stat_result = os.lstat(folder)
+    if not stat.S_ISDIR(info.st_mode) or (info.st_uid != os.getuid()) or \
+       (info.st_mode & 0o077):
+        raise PermissionError(f"{folder!r} can be accessed by other users")
+    return folder

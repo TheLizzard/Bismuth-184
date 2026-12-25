@@ -1,12 +1,12 @@
 from __future__ import annotations
 from threading import Thread, Lock, Event as _Event
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from collections import defaultdict
 from datetime import datetime
 from typing import Callable
 from time import sleep
 from os import environ
-import tempfile
+import atexit
 
 try:
     from .tmpfs.os_tools import *
@@ -49,7 +49,7 @@ def format_to_permutation(format:str) -> Iterable[str]:
     if "%d" not in format:
         yield format
     else:
-        for i in range(9):
+        for i in range(10):
             subformat:str = str_rreplace(format, "%d", str(i))
             yield from format_to_permutation(subformat)
 
@@ -75,7 +75,7 @@ class TmpFilesystem:
 
     def __init__(self, name:str) -> Filesystem:
         assert_type(name, str, "name")
-        root:str = os.path.join(tempfile.gettempdir(), name)
+        root:str = private_folder(name)
         self.normalise = lambda path: os.path.join(root, path)
         self.makedir(".", lock=False)
 
@@ -89,7 +89,7 @@ class TmpFilesystem:
     def open(self, path:str, mode:str, *, lock:bool=True) -> File:
         if lock:
             with self.lock_wrapper("fs_write.lock"):
-                self.open(path, mode, lock=False)
+                return self.open(path, mode, lock=False)
         else:
             return open(self.normalise(path), mode)
 
@@ -135,12 +135,14 @@ class TmpFilesystem:
             os.makedirs(self.normalise(path), exist_ok=True)
 
     def removedir(self, path:str) -> None:
-        with self.lock_wrapper("fs_write.lock"):
-            shutil.rmtree(self.normalise(path))
+        with suppress(FileNotFoundError):
+            with self.lock_wrapper("fs_write.lock"):
+                shutil.rmtree(self.normalise(path))
 
     def removefile(self, path:str) -> None:
-        with self.lock_wrapper("fs_write.lock"):
-            os.remove(self.normalise(path))
+        with suppress(FileNotFoundError):
+            with self.lock_wrapper("fs_write.lock"):
+                os.remove(self.normalise(path))
 
     def join(self, *paths:tuple[str]) -> str:
         return os.path.join(*paths)
@@ -216,6 +218,7 @@ def close_all_ipcs(close_signals:bool=True) -> None:
             ipc.close(close_signals=False)
     if close_signals:
         signal_cleanup()
+atexit.register(close_all_ipcs)
 
 
 class IPC:
@@ -225,7 +228,6 @@ class IPC:
     def __init__(self, name:str, sig) -> IPC:
         if sig in _sig_to_ipc:
             raise ValueError("signal already in use")
-        _sig_to_ipc[sig] = self
         self.sig = sig
         self._call_queue:list[tuple[list[Handler],Event]] = []
         self._bindings:defaultdict[EventType:EventBindings] = defaultdict(list)
@@ -237,6 +239,7 @@ class IPC:
         self.dead:bool = False
         self.name:str = name
         self._on_init()
+        _sig_to_ipc[sig] = self
 
     @contextmanager
     @staticmethod
@@ -253,8 +256,9 @@ class IPC:
         The location passed in is resolved into a set of pids by `find_where`
         The timeout passed in is the number of milliseconds to try to send
         the event for before raising a `FileExistsError` (target recieved too
-        many messages and hasn't handled them - might have died). The
-        `FileExistsError` is raised in another thread for speed reasons
+        many messages and hasn't handled them - might have died) or a
+        `ProcessLookupError` (target isn't listening). The errors are raised
+        in another thread for speed reasons
         If `ignore_bad_pids` is true, it ignores and skips timeout errors.
         """
         assert not self.dead, "IPC already closed"
@@ -343,11 +347,12 @@ class IPC:
         Takes where (type Location) and returns the set of pids that match
         that location.
         Currently the only ones supported are:
+            * all (this proc and all others)
             * others (all other proc)
             * this (only this proc)
             * <pid> (the pid of the proc)
         You can pass multiple locations using "+" as a separator like this:
-            * "this+other" (all processes)
+            * "this+others" (all processes)
             * "123" (only the proc with pid=123)
             * "123+456" (only the procs with pids 123 and 456)
         """
@@ -355,7 +360,9 @@ class IPC:
         assert_type(where, Location, "where")
         locs:set[Pid] = set()
         for where in where.split("+"):
-            if where == "others":
+            if where == "all":
+                locs.update(self.find_where("this+others"))
+            elif where == "others":
                 all_pids:set[Pid] = {Pid(pid) for pid in self.get_all_pids()}
                 locs.update(all_pids-{SELF_PID})
             elif where == "this":
@@ -417,6 +424,7 @@ class IPC:
                 # Clean up after the other process
                 if not pid_exists(int(folder)):
                     self._fs.removedir(folder)
+                    signal_remove(int(folder), self.sig)
                     continue
             yield folder
 
@@ -517,11 +525,12 @@ class IPC:
                 signal_send(pid, self.sig)
                 break
             except OSError:
-                continue
+                pass
             # Wait delay and try again
             sleep(delay/1000)
             timeout -= delay
             if timeout <= 0:
+                self._fs.removefile(file.name)
                 raise ProcessLookupError("Cannot notify pid of new message " \
                                          "because pid isn't listening")
         log(f"sent signal to {pid=}", 3)
