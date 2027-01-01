@@ -1,4 +1,5 @@
 from __future__ import annotations
+from typing import Callable
 from PIL import Image, ImageTk
 import tkinter as tk
 
@@ -129,41 +130,42 @@ DEFAULT_SETTINGS.started_using()
 
 
 class CustomButton(tk.Button):
-    def __init__(self, master, betterroot, name="#", function=None, column=0):
+    """
+    Created using `BetterTk.add_titlebar_button`
+    """
+    def __init__(self, betterroot:BetterTk, text:str,
+                 command:Callable[[],None]) -> None:
         self.betterroot = betterroot
-        if function is None:
-            self.callback = lambda: None
-        else:
-            self.callback = function
-        super().__init__(master, text=name, relief="flat", takefocus=False,
-                         command=lambda: self.callback())
+        self.shown = True
+        bg = betterroot.settings.INACTIVE_TITLEBAR_BG
+        fg = betterroot.settings.INACTIVE_TITLEBAR_FG
+        super().__init__(betterroot.buttons_frame, text=text, relief="flat",
+                         takefocus=False, command=command,
+                         activebackground=bg, activeforeground=fg)
         if HAS_X11:
             super().config(bd=0, highlightthickness=0)
-        self.column = column
 
-        # active_bg = self.betterroot.settings.ACTIVE_TITLEBAR_BG
-        # active_fg = self.betterroot.settings.ACTIVE_TITLEBAR_FG
-        inactive_bg = self.betterroot.settings.INACTIVE_TITLEBAR_BG
-        inactive_fg = self.betterroot.settings.INACTIVE_TITLEBAR_FG
-        super().config(bg=inactive_bg, activebackground=inactive_bg,
-                       fg=inactive_fg, activeforeground=inactive_fg)
-        self.show()
-
-    def show(self, column=None):
+    def show(self) -> None:
         """
-        Shows the button on the screen
+        Shows the button in the same place that it was before it was hidden
         """
-        if column is None:
-            column = self.column
         self.shown = True
-        super().grid(row=1, column=column)
+        self.betterroot._grid_custom_buttons()
 
-    def hide(self):
+    def hide(self) -> None:
         """
         Hides the button from the screen
         """
         self.shown = False
         super().grid_forget()
+
+    def destroy(self) -> None:
+        """
+        Removes the button from the titlebar
+        """
+        if self in self.betterroot.buttons:
+            self.betterroot.buttons.remove(self)
+        super().destroy()
 
 
 class MinimiseButton(tk.Button):
@@ -266,7 +268,7 @@ class BetterTk(tk.Frame):
             __init__(master=None, settings:BetterTkSettings=DEFAULT_SETTINGS)
             protocol_generate(protocol:str) -> None
             topmost() -> None
-            #custom_buttons#
+            add_titlebar_button(text:str, command) -> CustomButton
 
         *List of methods that act the same was as tkinter.Tk's methods*
             title
@@ -305,23 +307,18 @@ class BetterTk(tk.Frame):
         buttons: # It is a list of all of the buttons
 
     The custom_buttons:
-        The proper way of using it is:
+        They are shown to the left of the minimise button in the order that
+        they were added:
             ```
             root = BetterTk()
-
-            root.custom_buttons = {"name": "?",
-                                   "function": questionmark_pressed,
-                                   "column": 0}
-            questionmark_button = root.buttons[-1]
-
-            root.custom_buttons = {"name": "\u2263",
-                                   "function": three_lines_pressed,
-                                   "column": 2}
-            threelines_button = root.buttons[-1]
+            back_button = root.add_titlebar_button("\u2190", back_pressed)
+            help_button = root.add_titlebar_button("?", help_pressed)
             ```
-        You can call:
-            show(column) => None
+        They are normal `tk.Button`s (so `.config(state="disabled")` works)
+        but their colours are controlled by the window. You can also call:
+            show() => None
             hide() => None
+            destroy() => None
     """
     def __init__(self, master=None, settings:BetterTkSettings=DEFAULT_SETTINGS,
                  withdraw:bool=False, **kwargs):
@@ -596,17 +593,29 @@ class BetterTk(tk.Frame):
         return event.widget not in self.buttons
 
     @property
-    def custom_buttons(self) -> [CustomButton, CustomButton, ...]:
+    def custom_buttons(self) -> list[CustomButton]:
         return self.buttons[3:]
 
-    @custom_buttons.setter
-    def custom_buttons(self, value:dict()) -> None:
-        self.custom_button = CustomButton(self.buttons_frame, self, **value)
-        self.buttons.append(self.custom_button)
-        if self.focus_displayof() is None:
-            self.window_unfocused()
-        else:
-            self.window_focused()
+    def add_titlebar_button(self, text:str,
+                            command:Callable[[],None]) -> CustomButton:
+        """
+        Adds a button to the titlebar, to the right of all of the other
+        custom buttons.
+        """
+        if len(self.custom_buttons) >= NUMBER_OF_CUSTOM_BUTTONS:
+            raise RuntimeError("Too many custom buttons, the maximum is " \
+                               f"{NUMBER_OF_CUSTOM_BUTTONS}")
+        button = CustomButton(self, text, command)
+        button.config(background=self.title_label.cget("background"),
+                      foreground=self.title_label.cget("foreground"))
+        self.buttons.append(button)
+        self._grid_custom_buttons()
+        return button
+
+    def _grid_custom_buttons(self) -> None:
+        for column, button in enumerate(self.custom_buttons):
+            if button.shown:
+                button.grid(row=1, column=column)
 
     @property
     def disable_north_west_resizing(self) -> bool:
@@ -968,14 +977,11 @@ if __name__ == "__main__":
     root.bind_root("<KeyPress-f>", lambda event: root.toggle_fullscreen())
 
     # Adding a custom button:
-    root.custom_buttons = {"name": "?",
-                           "function": lambda: print("\"?\" was pressed"),
-                           "column": 0}
+    root.add_titlebar_button("?", lambda: print("\"?\" was pressed"))
 
     # Adding another custom button:
-    root.custom_buttons = {"name": "\u2263",
-                           "function": lambda: print("\"\u2263\" was pressed"),
-                           "column": 2}
+    root.add_titlebar_button("\u2263",
+                             lambda: print("\"\u2263\" was pressed"))
 
     # root.minimise_button.hide()
     # root.maximise_button.hide()
@@ -1000,10 +1006,7 @@ if __name__ == "__main__a":
     root.title("Example 2")
 
     # Adding a custom button:
-    root.custom_buttons = {"name": "?",
-                           "function": lambda: print("\"?\" was pressed"),
-                           "column": 0}
-    button = root.buttons[-1]
+    button = root.add_titlebar_button("?", lambda: print("\"?\" was pressed"))
     button.config(command=lambda: print("New command set"))
 
     label = tk.Label(root, text="This is just to show how to change the " \
